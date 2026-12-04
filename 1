@@ -1,45 +1,40 @@
-// ФЛК-7 через реальный файл (жёлтый file-input вверху страницы)
 let TAB = Date.now();
-const SID = 'acctest1';   // или реальный simpSessionId (8 символов из WS-адреса)
+const SID = 'acctest1';
 const csrf = document.querySelector('meta[name="_csrf"]')?.content || '';
 
-// жёлтый file-input
 const fi = Object.assign(document.createElement('input'), { type: 'file' });
 fi.style = 'position:fixed;top:8px;left:40%;z-index:99999;background:#ffd;padding:6px';
 document.body.append(fi);
 
-const post = async (url, body) => {
+async function post(url, body) {
   const form = body instanceof FormData;
-  const r = await fetch(url, { method: 'POST', credentials: 'include', body: form ? body : JSON.stringify(body),
-    headers: { 'X-CSRF-TOKEN': csrf, ...(form ? {} : { 'Content-Type': 'application/json' }) } });
-  const t = await r.text(); let j = t; try { j = JSON.parse(t); } catch (e) {}
+  const r = await fetch(url, {
+    method: 'POST', credentials: 'include',
+    body: form ? body : JSON.stringify(body),
+    headers: Object.assign({ 'X-CSRF-TOKEN': csrf }, form ? {} : { 'Content-Type': 'application/json' })
+  });
+  const t = await r.text();
+  let j = t; try { j = JSON.parse(t); } catch (e) {}
   return { status: r.status, j };
-};
+}
 
 async function cmdFile(fileName) {
   const f = fi.files[0];
-  if (!f) return console.log('выбери файл в жёлтом поле вверху страницы');
-  // 1) открыть цепочку
+  if (!f) return console.log('выбери файл в жёлтом поле вверху');
   const c0 = await post('/api/v130/chain/open', { keyFunc: 'NAMED_CMD_SEND_FILE', tabId: TAB });
-  const chain = c0.j?.data?.chainId;
-  // 2) загрузить реальный файл
+  const chain = c0.j.data.chainId;
   const fd = new FormData();
-  fd.append('filename', f.name); fd.append('chainId', chain); fd.append('file', f, f.name);
+  fd.append('filename', f.name);
+  fd.append('chainId', chain);
+  fd.append('file', f, f.name);
   const u = await post('/api/v130/file-upload', fd);
-  const sum = (JSON.stringify(u.j).match(/"file_checksum":"(\w+)"/) || [])[1];
-  console.log('шаг 1 (file-upload)', u.status, sum || JSON.stringify(u.j).slice(0, 200));
-  // 3) команда с подменённым именем
-  const s = await post('/api/v130/named-command-send-file', { tabId: TAB, chainId: chain,
+  const sum = JSON.stringify(u.j).match(/"file_checksum":"(\w+)"/);
+  console.log('шаг1', u.status, sum ? sum[1] : JSON.stringify(u.j).slice(0, 200));
+  const s = await post('/api/v130/named-command-send-file', {
+    tabId: TAB, chainId: chain,
     namedCmd: { id: null, platform: { platformId: 2 }, name: 'ACC-TEST FLK API', cmd_code: 65,
-      parameters: JSON.stringify({ file_checksum: sum, file_name: fileName || f.name }) } });
-  console.log('шаг 2 (send-file)', s.status, JSON.stringify(s.j).slice(0, 200));
-  // 4) закрыть
+      parameters: JSON.stringify({ file_checksum: sum ? sum[1] : null, file_name: fileName || f.name }) }
+  });
+  console.log('шаг2', s.status, JSON.stringify(s.j).slice(0, 250));
   await post('/api/v130/chain/close', { chainId: chain });
 }
-
-// прогон: сначала контроль (без подмены), потом подмены
-cmdFile('a08_notes.txt');          // контроль — ждём READY
-// затем по одной (перед каждым запуском выбрать файл заново, т.к. files[0] перезаписывается):
-// cmdFile('a08_notes.apk');
-// cmdFile('../../acc_test_traversal.txt');
-// cmdFile('acc_test_\u202Etxt.apk');
