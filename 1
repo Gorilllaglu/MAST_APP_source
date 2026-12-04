@@ -18,3 +18,14 @@ console.log('ROLE', await call('PUT', `/api/v80/admin/${ADMIN_ID}`, { roleId: 1 
 
 // 3) SUAW-5141 — смена пароля
 console.log('PASSWORD', await call('PUT', `/api/v80/admin/${ADMIN_ID}`, { password: 'NewPass123!' }));
+
+
+const orig = window.fetch;
+window.fetch = async function (...args) {
+  const [u, o] = args;
+  const m = (o?.method || 'GET').toUpperCase();
+  if (/admin|role|password|block|privilege/i.test(String(u))) {
+    console.log('[API]', m, u, o?.body ? String(o.body).slice(0, 300) : '');
+  }
+  return orig.apply(this, args);
+};
