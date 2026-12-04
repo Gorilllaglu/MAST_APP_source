@@ -1,34 +1,45 @@
-(async () => {
-  const csrf = document.querySelector('meta[name="_csrf"]')?.content || '';
-  const SID = 'acctest1';
-  const TAB = Date.now();
+// ФЛК-7 через реальный файл (жёлтый file-input вверху страницы)
+let TAB = Date.now();
+const SID = 'acctest1';   // или реальный simpSessionId (8 символов из WS-адреса)
+const csrf = document.querySelector('meta[name="_csrf"]')?.content || '';
 
-  // реальный a08_notes.txt (base64)
-  const b64 = '0J/QsNC80Y/RgtC60LAg0LTQu9GPINGB0L7RgtGA0YPQtNC90LjQutCwCjEuINCk0LDQudC7INC00L7RgdGC0LDQstC70LXQvSDRgdC70YPQttCx0L7QuSDQsNC00LzQuNC90LjRgdGC0YDQuNGA0L7QstCw0L3QuNGPLgoyLiDQntGC0LrRgNC+0LnRgtC1INC10LPQviDQuNC3INC60LDRgtCw0LvQvtCz0LAgwqvQl9Cw0LPRgNGD0LfQutC4wrsuCg==';
-  const bin = atob(b64), u8 = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-  const file = new File([u8], 'a08_notes.txt', { type: 'text/plain' });
+// жёлтый file-input
+const fi = Object.assign(document.createElement('input'), { type: 'file' });
+fi.style = 'position:fixed;top:8px;left:40%;z-index:99999;background:#ffd;padding:6px';
+document.body.append(fi);
 
-  const H = { 'X-CSRF-TOKEN': csrf };
-  const post = (u, b) => fetch(u, { method:'POST', credentials:'include', headers:{'Content-Type':'application/json', ...H}, body: JSON.stringify(b) });
+const post = async (url, body) => {
+  const form = body instanceof FormData;
+  const r = await fetch(url, { method: 'POST', credentials: 'include', body: form ? body : JSON.stringify(body),
+    headers: { 'X-CSRF-TOKEN': csrf, ...(form ? {} : { 'Content-Type': 'application/json' }) } });
+  const t = await r.text(); let j = t; try { j = JSON.parse(t); } catch (e) {}
+  return { status: r.status, j };
+};
 
-  async function runCase(fileName) {
-    const c0 = await (await post('/api/v130/chain/open', { keyFunc:'NAMED_CMD_SEND_FILE', tabId: TAB })).json();
-    const chainId = c0.data.chainId;
-    const fd = new FormData();
-    fd.append('filename', 'a08_notes.txt');
-    fd.append('chainId', chainId);
-    fd.append('file', file, 'a08_notes.txt');
-    const u0 = await (await fetch('/api/v130/file-upload', { method:'POST', credentials:'include', headers:H, body:fd })).json();
-    const checksum = u0.data.data.file_checksum;
-    const body = { tabId: TAB, chainId, namedCmd: { id:null, platform:{platformId:2}, name:'ACC-TEST FLK-7', cmd_code:65, parameters: JSON.stringify({ file_checksum: checksum, file_name: fileName }) } };
-    const s0 = await post('/api/v130/named-command-send-file', body);
-    await post('/api/v130/chain/close', { chainId });
-    return { file_name: fileName, status: s0.status };
-  }
+async function cmdFile(fileName) {
+  const f = fi.files[0];
+  if (!f) return console.log('выбери файл в жёлтом поле вверху страницы');
+  // 1) открыть цепочку
+  const c0 = await post('/api/v130/chain/open', { keyFunc: 'NAMED_CMD_SEND_FILE', tabId: TAB });
+  const chain = c0.j?.data?.chainId;
+  // 2) загрузить реальный файл
+  const fd = new FormData();
+  fd.append('filename', f.name); fd.append('chainId', chain); fd.append('file', f, f.name);
+  const u = await post('/api/v130/file-upload', fd);
+  const sum = (JSON.stringify(u.j).match(/"file_checksum":"(\w+)"/) || [])[1];
+  console.log('шаг 1 (file-upload)', u.status, sum || JSON.stringify(u.j).slice(0, 200));
+  // 3) команда с подменённым именем
+  const s = await post('/api/v130/named-command-send-file', { tabId: TAB, chainId: chain,
+    namedCmd: { id: null, platform: { platformId: 2 }, name: 'ACC-TEST FLK API', cmd_code: 65,
+      parameters: JSON.stringify({ file_checksum: sum, file_name: fileName || f.name }) } });
+  console.log('шаг 2 (send-file)', s.status, JSON.stringify(s.j).slice(0, 200));
+  // 4) закрыть
+  await post('/api/v130/chain/close', { chainId: chain });
+}
 
-  // контроль (валидное имя) + 3 подмены
-  for (const c of ['a08_notes.txt', 'a08_notes.apk', '../../acc_test_traversal.txt', 'acc_test_\u202Etxt.apk']) {
-    console.log(await runCase(c));
-  }
-})();
+// прогон: сначала контроль (без подмены), потом подмены
+cmdFile('a08_notes.txt');          // контроль — ждём READY
+// затем по одной (перед каждым запуском выбрать файл заново, т.к. files[0] перезаписывается):
+// cmdFile('a08_notes.apk');
+// cmdFile('../../acc_test_traversal.txt');
+// cmdFile('acc_test_\u202Etxt.apk');
