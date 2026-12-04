@@ -34,6 +34,12 @@ async function cmdFile(fileName) {
     tabId: TAB, chainId: chain,
     namedCmd: { id: null, platform: { platformId: 2 }, name: 'ACC-TEST FLK API', cmd_code: 65,
       parameters: JSON.stringify({ file_checksum: sum ? sum[1] : null, file_name: fileName || f.name }) }
+
+
+      Выбери в жёлтом поле файл a08_notes.txt, затем в консоли: cmdFile('a08_notes.txt') — это контроль.
+Снова выбери файл и: cmdFile('a08_notes.apk').
+Снова выбери файл и: cmdFile('../../acc_test_traversal.txt').
+
   });
   console.log('шаг2', s.status, JSON.stringify(s.j).slice(0, 250));
   await post('/api/v130/chain/close', { chainId: chain });
