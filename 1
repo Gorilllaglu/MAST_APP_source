@@ -1,31 +1,20 @@
-const csrf = document.querySelector('meta[name="_csrf"]')?.content || '';
-const H = { 'X-CSRF-TOKEN': csrf, 'Content-Type': 'application/json' };
-
-async function call(method, url, body) {
-  const r = await fetch(url, { method, credentials: 'include', headers: H, body: body ? JSON.stringify(body) : undefined });
-  const t = await r.text(); let j = t; try { j = JSON.parse(t); } catch (e) {}
-  return { status: r.status, body: j };
-}
-
-const ADMIN_ID = 'ПОДСТАВЬ_ID_ИМПОРТИРОВАННОГО_АДМИНА';
-
-// 1) SUAW-5139 — блокировка/разблокировка
-console.log('BLOCK', await call('PUT', `/api/v80/admin/${ADMIN_ID}`, { blocked: true }));
-console.log('UNBLOCK', await call('PUT', `/api/v80/admin/${ADMIN_ID}`, { blocked: false }));
-
-// 2) SUAW-5140 — смена роли (подставь roleId существующей роли)
-console.log('ROLE', await call('PUT', `/api/v80/admin/${ADMIN_ID}`, { roleId: 1 }));
-
-// 3) SUAW-5141 — смена пароля
-console.log('PASSWORD', await call('PUT', `/api/v80/admin/${ADMIN_ID}`, { password: 'NewPass123!' }));
+const list = await (await fetch('/api/v170/scep-config?start=0&limit=100', {credentials:'include'})).json();
+const arr = Array.isArray(list) ? list : list.data;
+console.table(arr.map(c => ({ ss_id: c.ss_id, title: c.cd_title, keySize: c.ss_key_size, validityPercent: c.cert_validity_percent, daysToReissue: c.cert_days_to_reissue })));
 
 
-const orig = window.fetch;
-window.fetch = async function (...args) {
-  const [u, o] = args;
-  const m = (o?.method || 'GET').toUpperCase();
-  if (/admin|role|password|block|privilege/i.test(String(u))) {
-    console.log('[API]', m, u, o?.body ? String(o.body).slice(0, 300) : '');
-  }
-  return orig.apply(this, args);
-};
+const ssId = 14, NEW_VAL = 100000;   // проверяем отсутствие верхней границы
+const csrf = document.querySelector('meta[name=_csrf]').content;
+const getCfg = async () => { const j = await (await fetch('/api/v170/scep-config?start=0&limit=100', {credentials:'include'})).json();
+  const a = Array.isArray(j) ? j : j.data; return a.find(x => x.ss_id === ssId); };
+
+const cfg = await getCfg();
+console.log('ДО:', cfg.cert_days_to_reissue);
+const body = { ...cfg, cert_days_to_reissue: NEW_VAL };
+const r = await fetch(`/api/v170/scep-config/${ssId}`, {
+  method: 'PUT', credentials: 'include',
+  headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf },
+  body: JSON.stringify(body)
+});
+console.log('PUT статус:', r.status, (await r.text()).slice(0, 300));
+console.log('ПОСЛЕ:', (await getCfg()).cert_days_to_reissue);
