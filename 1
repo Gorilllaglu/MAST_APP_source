@@ -1,46 +1,31 @@
 (async () => {
-  const BASE = location.origin;   // портал ИФТ открыт в этой вкладке
-  const PATH = '/login';          // если ваш дефект на другом эндпоинте — поменяйте путь
-  const N = 15;
-
-  const rows = [];
-  const t0 = performance.now();
-
-  for (let i = 1; i <= N; i++) {
-    // 10-значный несуществующий код, чтобы не задеть реальный
-    const code = String(Math.floor(1000000000 + Math.random() * 9000000000));
-    const started = performance.now();
-    let status = 'ERR', retryAfter = null, body = '';
-
-    try {
-      const r = await fetch(BASE + PATH, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code })
-      });
-      status = r.status;
-      retryAfter = r.headers.get('Retry-After');
-      body = (await r.text()).replace(/\s+/g, ' ').slice(0, 100);
-    } catch (e) {
-      body = String(e);
-    }
-
-    const ms = Math.round(performance.now() - started);
-    rows.push({ '#': i, status, retryAfter, ms, body });
-    console.log(`#${i}  status=${status}  ${ms}ms  ${retryAfter ? 'Retry-After=' + retryAfter + '  ' : ''}${body}`);
-    await new Promise(r => setTimeout(r, 250)); // 250 мс между попытками
-  }
-
-  console.table(rows);
-  const s = rows.map(r => r.status);
-  console.log('ИТОГ:', {
-    всего: N,
-    '400 (неверный код)': s.filter(x => x === 400).length,
-    '429 (рейт-лимит)':   s.filter(x => x === 429).length,
-    '403':                s.filter(x => x === 403).length,
-    '5xx':                s.filter(x => typeof x === 'number' && x >= 500).length,
-    'сеть/ошибка':        s.filter(x => x === 'ERR').length,
-    'длительность, с':    Math.round((performance.now() - t0) / 100) / 10
+  const r = await fetch(location.origin + '/login', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: '0000000000' })
   });
+  console.log('status:', r.status);
+  console.log('headers:', Object.fromEntries(r.headers.entries()));
+  console.log('body:', (await r.text()).slice(0, 300));
+})();
+
+(async () => {
+  const doLogin = async () => {
+    // сюда вставьте тело "Copy as fetch", например:
+    return fetch("https://<стенд>/login", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: "0000000000" })
+    });
+  };
+  for (let i = 1; i <= 15; i++) {
+    const t = performance.now();
+    const r = await doLogin();
+    console.log(`#${i} ${r.status} ${Math.round(performance.now()-t)}ms ` +
+      `Retry-After=${r.headers.get('Retry-After')} ` +
+      `body=${(await r.text()).slice(0,80).replace(/\s+/g,' ')}`);
+    await new Promise(x => setTimeout(x, 300));
+  }
 })();
