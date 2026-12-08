@@ -1,80 +1,56 @@
-(async () => {
-  const BASE = location.origin;   // портал ИФТ открыт в этой вкладке
-  const PATH = '/login';          // если ваш дефект на другом эндпоинте — поменяйте путь
-  const N = 15;
+## 1) Название
 
-  const rows = [];
-  const t0 = performance.now();
+**Использование системного времени (wall-clock) в таймерах безопасности позволяет обходить политики: autodisable, reconnect-later, авто-перезагрузка, TOTP**
 
-  for (let i = 1; i <= N; i++) {
-    // 10-значный несуществующий код, чтобы не задеть реальный
-    const code = String(Math.floor(1000000000 + Math.random() * 9000000000));
-    const started = performance.now();
-    let status = 'ERR', retryAfter = null, body = '';
+## 2) Описание
 
-    try {
-      const r = await fetch(BASE + PATH, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code })
-      });
-      status = r.status;
-      retryAfter = r.headers.get('Retry-After');
-      body = (await r.text()).replace(/\s+/g, ' ').slice(0, 100);
-    } catch (e) {
-      body = String(e);
-    }
+В «Мониторе» уже есть механизм компенсированного времени (stable time): `grhxxvFLyCBo.SggcKkEamElb()` = `System.currentTimeMillis() − timeOffset`, офсет хранится в prefs (`vZWqbnPuAaEZ`: `startSystemTimeInMillis`, `timeOffset`) и корректируется `TimeChangedReceiverImpl` по `ACTION_TIME_CHANGED`. На stable time уже переведены часть таймеров (счётчик попыток выхода из киоска, отложенная установка приложений, TTL состояний команд, метки assignable-холдеров). Но четыре security-таймера остались на `System.currentTimeMillis()`:
 
-    const ms = Math.round(performance.now() - started);
-    rows.push({ '#': i, status, retryAfter, ms, body });
-    console.log(`#${i}  status=${status}  ${ms}ms  ${retryAfter ? 'Retry-After=' + retryAfter + '  ' : ''}${body}`);
-    await new Promise(r => setTimeout(r, 250)); // 250 мс между попытками
-  }
+- **Autodisable (SUAW-4899).** `AutoDisableSupervisorImpl` (`IUwEiIupSAeo`) при потере связи пишет якорь `disconnect_countdown_started_at = System.currentTimeMillis()`, считает `delay = autoWipeTimeout − (now − started)` и ставит таймер на `max(delay, 3 ч)` (`NuIOJiEDeKvH.fXxfBsdwSTuV = 3 ч`). Клампа нет, в колбэке остаток не перепроверяется — сразу ставится `MonitorLifecyclePhase.Disable(wipe, null)`. Динамика на 18.1.0.5 (профиль 3 дня, `control_off`): после отключения сети `delay=259200000`; сдвиг часов **+2 дня** и перезапуск агента → `delay=86126359` (3 дня превратились в 23,9 ч). Сдвиг назад так же произвольно продлевает срок.
+- **Reconnect-later (команда 23).** `CommandReconnectLater`: `NextConnectTime = System.currentTimeMillis() + timesleep·1000`, хранится в `monitor_config.xml` (`NextConnectTime`/`NextConnectWait`/`NextConnectDisconnected`). До этого времени агент не поднимает канал команд. Верхней границы `timesleep` нет (C-56): сдвиг часов назад продлевает «немоту» устройства на произвольный срок, вперёд — возвращает раньше.
+- **Авто-перезагрузка.** Профиль 65 «Настройки автоперезагрузки Android», `PlannedReboot(rebootTime)`; `AutoRebootHandlerImpl` (`iSUocafcaAPZ`) использует `AlarmManager` с RTC (wall-clock), а `UpdateRebootTimeUseCaseImpl` (`JVeWJCfneGpO`) при смене времени пересчитывает `reboot_time = currentTimeMillis − elapsedRealtime`, то есть переякоривает расписание по новым часам. Сдвиг назад — ребут «уезжает», обновления/политики не применяются; вперёд — внезапный ребут в рабочее время.
+- **TOTP — код разблокировки.** `EmployeeTotpSupervisorImpl`, `TotpLauncherImpl`: HMAC-SHA1 от времени, окно `totp.unlockPeriodMinutes` (1 ч), счётчик попыток локальный. Сдвиг часов → код из консоли не подходит (DoS разблокировки) либо старый код остаётся валидным в расширенном окне (replay в пределах сдвига).
 
-  console.table(rows);
-  const s = rows.map(r => r.status);
-  console.log('ИТОГ:', {
-    всего: N,
-    '400 (неверный код)': s.filter(x => x === 400).length,
-    '429 (рейт-лимит)':   s.filter(x => x === 429).length,
-    '403':                s.filter(x => x === 403).length,
-    '5xx':                s.filter(x => typeof x === 'number' && x >= 500).length,
-    'сеть/ошибка':        s.filter(x => x === 'ERR').length,
-    'длительность, с':    Math.round((performance.now() - t0) / 100) / 10
-  });
-})();
+Корневая причина: и **запись якоря**, и **расчёт остатка** идут по wall-clock; смена времени, не наблюдённая живым процессом (устройство выключено/агент убит), компенсируется только при следующем `ACTION_TIME_CHANGED`; офсет лежит в обычных prefs (root подделывает); нет клампа и перепроверки в колбэке.
 
+## 3) Влияние на безопасность
 
+- **Обход политики очистки/отключения (конфиденциальность).** Устройство без сети можно держать вне управления сколь угодно долго, сдвигая часы назад: autodisable не срабатывает, корпоративные данные остаются на устройстве. Обратный сдвиг даёт **досрочный wipe/retire** — потеря данных и отказ в обслуживании.
+- **Потеря канала управления (целостность/доступность).** Reconnect-later без верхней границы + сдвиг назад = устройство выпадает из управления на произвольный срок; команды, обновления и реакции ИБ не доходят. Сдвиг вперёд — ранний возврат, маскировка факта долгого отсутствия.
+- **Саботаж обновлений/политик (доступность).** Авто-ребут можно отложить (патчи и политики не применяются) или вызвать в нерабочее для злоумышленника время/в рабочее — прерывание сессий.
+- **Обход/DoS разблокировки (аутентификация).** TOTP: сдвиг часов делает легитимный код невалидным (блокировка сотрудника) либо позволяет повторно использовать старый код в расширенном окне.
+- **Сокрытие следов.** Метки событий и `EventTimeChanged` искажаются; сервер видит смену времени, но не применяет fail-closed, поэтому атака выглядит как «пользователь менял часовой пояс».
+- **Условия реализуемости:** достаточно доступа к настройкам даты/времени (обычный пользователь устройства) или root; на управляемом устройстве — если не включены `DISALLOW_CONFIG_DATE_TIME`/принудительный `auto_time`. Это реалистичный сценарий инсайдера или malware с правами пользователя.
 
-(async () => {
-  const r = await fetch(location.origin + '/login', {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code: '0000000000' })
-  });
-  console.log('status:', r.status);
-  console.log('headers:', Object.fromEntries(r.headers.entries()));
-  console.log('body:', (await r.text()).slice(0, 300));
-})();
+Severity: **High** для autodisable и reconnect-later (обход политики и потеря управления), **Medium** для авто-ребута, **Medium/High** для TOTP (зависит от того, является ли код единственным способом разблокировки).
 
-(async () => {
-  const doLogin = async () => {
-    // сюда вставьте тело "Copy as fetch", например:
-    return fetch("https://<стенд>/login", {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code: "0000000000" })
-    });
-  };
-  for (let i = 1; i <= 15; i++) {
-    const t = performance.now();
-    const r = await doLogin();
-    console.log(`#${i} ${r.status} ${Math.round(performance.now()-t)}ms ` +
-      `Retry-After=${r.headers.get('Retry-After')} ` +
-      `body=${(await r.text()).slice(0,80).replace(/\s+/g,' ')}`);
-    await new Promise(x => setTimeout(x, 300));
-  }
-})();
+## 4) Шаги эксплуатации
+
+Предусловия: тестовый стенд, устройство зачислено, есть возможность менять дату/время (Settings или root), неразрушающие профили.
+
+1. **Autodisable.** Назначить профиль типа 58: `autoWipeEnabled=true`, `autoWipeTimeout=3 дня`, `autoWipeType=control_off`. Отключить сеть (авиарежим/блокировка сервера). В логах: `createAutoDisableTimerTask … delay=259200000, resultDelay=…`. Перевести часы **вперёд на 2 дня**, перезапустить агент (или дождаться пересчёта) — в логах `delay=86126359`; устройство/lifecycle уходит в Disable досрочно. Аналогично сдвиг назад продлевает срок: очистка не наступает после истечения реальных 3 дней.
+2. **Reconnect-later.** Отправить команду 23 с `timesleep` (например, 3600 с). Убедиться, что канал не поднимается до `NextConnectTime`. Перевести часы назад на сутки и перезапустить агент — `NextConnectTime` окажется в будущем, устройство останется без связи дольше заданного; верхней границы нет.
+3. **Авто-перезагрузка.** Профиль 65 с `rebootTime=02:00`. Перевести часы так, чтобы 02:00 наступило раньше/позже; `UpdateRebootTimeUseCaseImpl` переякорит расписание — ребут произойдёт в неверное время либо «уедет» на сутки. Проверить по `AlarmManager`/логам и фактическому ребуту.
+4. **TOTP.** Запросить код разблокировки в консоли (окно 1 ч). Перевести часы за пределы окна — код не подходит (DoS разблокировки). Перевести назад в пределах сдвига — старый код/предыдущее окно принимается (replay).
+5. Зафиксировать в логах/событиях: `EventTimeChanged`, расхождения меток, статусы команд; на сервере — отсутствие автоматической реакции на смену времени.
+
+## 5) Ожидаемое поведение (рекомендация)
+
+**Ближайший фикс (в рамках текущей архитектуры):**
+- Перевести на stable time **обе точки** в autodisable: запись якоря `disconnect_countdown_started_at = stableNow()` и расчёт `remaining = autoWipeTimeout − (stableNow() − anchor)`.
+- Добавить `clamp(remaining, 0, autoWipeTimeout)`: 0 — не планировать прошлое, верхняя граница — не дать сдвигу вперёд/битому якорю отложить очистку за горизонт политики.
+- Миграция ключа при апгрейде: старое wall-clock значение либо принять как stable (офсет обычно ≈0), либо сбросить отсчёт; для невалидных значений — клампить/сбрасывать.
+- В колбэке перепроверять остаток: `remaining > 0 → перепланировать`, `<= 0 → Disable/wipe`; проверить, что связь всё ещё отсутствует и политика не изменена. Заодно убрать/переосмыслить `max(delay, 3 ч)` — иначе сохраняется опоздание до 3 ч.
+- Reconnect-later: stable time + верхняя граница `timesleep` + серверное подтверждение.
+- Авто-ребут: гибрид — «остаток до ребута» по stable time, привязка времени суток к доверенному источнику, ограничители при больших сдвигах.
+- TOTP: проверка на сервере по серверному времени, клиент — только отображение; окно и счётчик попыток на сервере.
+
+**Стратегическое — доверенный источник времени (предложение по NTP):**
+- Реализовать в агенте клиент **NTP/SNTP** к корпоративному NTP-серверу (несколько источников, выбор по алгоритму, sanity-checks) и использовать полученное время как эталон для security-таймеров; хранить офсет «device − NTP» и пересчитывать остатки при каждом обновлении.
+- Важно: **plain NTP (UDP/123) не аутентифицирован и спуфится on-path**. Для банковского контура — либо **NTS (Network Time Security, RFC 8915)**, либо время от MDM-сервера по mTLS (поле `server_time`/`Date` в ответе, подписанный time-token), NTP — как дополнительный источник. Иначе атакующий с MITM просто подменит NTP-ответ, и фикс не даст эффекта.
+- Политика расхождений: при разнице локального и доверенного времени больше порога — не продлевать сроки (fail-closed), отправлять `EventTimeChanged`, при доступности сервера — пересчитывать дедлайны по серверному времени.
+- Учитывать, что Android не даёт приложению (даже DO) назначить системный NTP-сервер без привилегий; поэтому NTP-клиент должен быть внутри агента/сервера, а не «настройка ОС».
+- Дополнительно: `DevicePolicyManager.setAutoTimeEnabled(true)` и restriction `DISALLOW_CONFIG_DATE_TIME` для управляемых устройств — как организационная митигация, но не замена фиксу (пользователь с root всё равно меняет время).
+- Защита офсета: хранить якорь/офсет в защищённом хранилище (Keystore/аттестация), серверный якорь времени и алерты на аномальные сдвиги.
+
+**Критерии приёмки:** при сдвиге часов ±дни и перезапуске агента autodisable срабатывает ровно через `autoWipeTimeout` реального времени (допуск — несколько минут на NTP-синхронизацию); reconnect-later не выходит за верхнюю границу; авто-ребут не смещается больше допустимого окна; TOTP-код валиден только в серверном окне; на сервере фиксируется и обрабатывается `EventTimeChanged`.
